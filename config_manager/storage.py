@@ -6,6 +6,7 @@ from typing import Callable
 
 from .models import ConfigRecord, SymlinkRecord
 from .paths import DataPaths
+from .permissions import PRIVATE_FILE_MODE, open_private_append
 
 
 class ConfigStorage:
@@ -44,6 +45,7 @@ class ConfigStorage:
             with os.fdopen(fd, "w", encoding="UTF-8", newline="") as stream:
                 writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
                 writer.writerows(rows)
+            os.chmod(temp_name, PRIVATE_FILE_MODE)
             os.replace(temp_name, file)
         except Exception:
             try:
@@ -53,7 +55,7 @@ class ConfigStorage:
             raise
 
     def _append_row(self, file: Path, row: list[str]) -> None:
-        with open(file, "a", encoding="UTF-8", newline="") as stream:
+        with open_private_append(file) as stream:
             writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
             writer.writerow(row)
 

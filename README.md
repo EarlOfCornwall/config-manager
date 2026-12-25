@@ -99,6 +99,18 @@ recursively.
 4. **Check statistics** — shows counts for `Configs/`, `info.csv` and
    `symlink.csv`. Malformed CSV rows are skipped with a warning.
 
+## Permissions
+
+- `Configs/` and `Configs/<program>/` are created with mode `0700`.
+- `info.csv` and `symlink.csv` are created/updated with mode `0600`.
+- Existing app-owned directories and log files are tightened to those modes on
+  startup (symlinks are skipped with a warning instead of following them).
+- Copied config files/directories and deployment backups preserve the original
+  source permissions via `copy2`/`copytree`.
+- Appending to `symlink.csv`/`info.csv` refuses to follow a symlink.
+- Temporary files used for atomic writes are created with private permissions;
+  log rewrites are atomic.
+
 Existing legacy data is compatible: `Configs/<program>/<file>`, `info.csv`
 (`program,source_path,copy_path`) and `symlink.csv`
 (`program,config_path,symlink_path,backup_path`) keep the same CSV schema and
@@ -114,6 +126,7 @@ config-manager/
 │   ├── cli.py                   # Menu loop and CLI arguments
 │   ├── models.py                # Data classes
 │   ├── paths.py                 # Data directory layout
+│   ├── permissions.py           # Private permissions and safe file open
 │   ├── prompts.py               # Yes/no parsing
 │   ├── reporter.py              # Reporter protocol
 │   ├── services.py              # Search, copy, symlink, restore logic
@@ -136,4 +149,5 @@ python -m pytest -q
 
 The test suite covers config discovery, directory copying, name collisions,
 confirmations, malformed CSV handling, symlink rollback, backup naming,
-partial restore, CLI flows and Rich rendering.
+partial restore, permissions preservation and hardening, CLI flows and Rich
+rendering.

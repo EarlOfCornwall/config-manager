@@ -15,6 +15,7 @@ from .models import (
     WorkspaceState,
 )
 from .paths import DataPaths
+from .permissions import secure_directory, secure_file
 from .reporter import NullReporter, Reporter
 from .storage import ConfigStorage
 
@@ -69,28 +70,60 @@ class ConfigService:
             symlinks_exists=self.paths.symlinks_file.exists(),
         )
 
+    def _harden_storage_permissions(self) -> None:
+        secure_directory(self.paths.config_dir, warn=self.reporter.warning)
+        if (
+            self.paths.config_dir.exists()
+            and not os.path.islink(self.paths.config_dir)
+        ):
+            try:
+                children = list(self.paths.config_dir.iterdir())
+            except OSError as exc:
+                self.reporter.warning(
+                    f"Could not inspect {self.paths.config_dir}: {exc}"
+                )
+            else:
+                for child in children:
+                    if child.is_dir() and not child.is_symlink():
+                        secure_directory(child, warn=self.reporter.warning)
+        secure_file(self.paths.info_file, warn=self.reporter.warning)
+        secure_file(self.paths.symlinks_file, warn=self.reporter.warning)
+
     def ensure_workspace(self, confirm: Confirmer) -> WorkspaceState:
         if not self.paths.config_dir.exists():
             if confirm(
                 f"Would you like to create ./{self.paths.config_dir.name}/ folder for config storage?",
                 True,
             ):
-                self.paths.config_dir.mkdir(parents=True, exist_ok=True)
+                secure_directory(
+                    self.paths.config_dir,
+                    create=True,
+                    warn=self.reporter.warning,
+                )
                 self.reporter.success(f"Successfully created {self.paths.config_dir}")
         if not self.paths.info_file.exists():
             if confirm(
                 f"Would you like to create ./{self.paths.info_file.name} file for info storage?",
                 True,
             ):
-                self.paths.info_file.touch()
+                secure_file(
+                    self.paths.info_file,
+                    create=True,
+                    warn=self.reporter.warning,
+                )
                 self.reporter.success(f"Successfully created {self.paths.info_file}")
         if not self.paths.symlinks_file.exists():
             if confirm(
                 f"Would you like to create ./{self.paths.symlinks_file.name} file for symlink info storage?",
                 True,
             ):
-                self.paths.symlinks_file.touch()
+                secure_file(
+                    self.paths.symlinks_file,
+                    create=True,
+                    warn=self.reporter.warning,
+                )
                 self.reporter.success(f"Successfully created {self.paths.symlinks_file}")
+        self._harden_storage_permissions()
         return self.workspace_state()
 
     def search(self) -> list[ProgramConfigs]:
@@ -169,14 +202,21 @@ class ConfigService:
     def _copy_atomic(self, source: str, destination) -> None:
         destination = os.fspath(destination)
         parent = os.path.dirname(destination)
-        os.makedirs(parent, exist_ok=True)
+        secure_directory(parent, create=True, warn=self.reporter.warning)
         temp_path = os.path.join(
             parent, f".{os.path.basename(destination)}.tmp-{uuid.uuid4().hex}"
         )
         try:
             if os.path.isdir(source):
-                shutil.copytree(source, temp_path, symlinks=False)
+                os.mkdir(temp_path, 0o700)
+                shutil.copytree(source, temp_path, symlinks=False, dirs_exist_ok=True)
             else:
+                fd = os.open(
+                    temp_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                )
+                os.close(fd)
                 shutil.copy2(source, temp_path, follow_symlinks=True)
             if os.path.lexists(destination):
                 self._remove_path(destination)
@@ -243,8 +283,20 @@ class ConfigService:
     def _create_backup(self, source_path: str, backup_path: str) -> None:
         try:
             if os.path.isdir(source_path):
-                shutil.copytree(source_path, backup_path, symlinks=True)
+                os.mkdir(backup_path, 0o700)
+                shutil.copytree(
+                    source_path,
+                    backup_path,
+                    symlinks=True,
+                    dirs_exist_ok=True,
+                )
             else:
+                fd = os.open(
+                    backup_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                )
+                os.close(fd)
                 shutil.copy2(source_path, backup_path, follow_symlinks=True)
         except Exception:
             if os.path.lexists(backup_path):
