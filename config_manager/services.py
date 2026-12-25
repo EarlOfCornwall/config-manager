@@ -1,0 +1,263 @@
+import os
+import shutil
+from typing import Callable
+
+from paths_info import POPULAR_CONFIGS
+
+from .models import (
+    ConfigRecord,
+    OperationResult,
+    ProgramConfigs,
+    Statistics,
+    SymlinkRecord,
+    WorkspaceState,
+)
+from .paths import DataPaths
+from .reporter import NullReporter, Reporter
+from .storage import ConfigStorage
+
+Confirmer = Callable[[str, bool], bool]
+
+
+def search_for_popular_configs(
+    popular: dict | None = None,
+) -> list[ProgramConfigs]:
+    popular = POPULAR_CONFIGS if popular is None else popular
+    found: list[ProgramConfigs] = []
+    for program, info in popular.items():
+        paths: list = []
+        for file in info["files"]:
+            for base in info["paths"]:
+                expanded = os.path.expanduser(base)
+                full_path = os.path.join(expanded, file)
+                if os.path.exists(full_path):
+                    paths.append(full_path)
+        found.append(ProgramConfigs(program, paths))
+    return found
+
+
+class ConfigService:
+    def __init__(
+        self,
+        paths: DataPaths,
+        reporter: Reporter | None = None,
+        popular: dict | None = None,
+    ) -> None:
+        self.paths = paths
+        self.storage = ConfigStorage(paths)
+        self.reporter = reporter or NullReporter()
+        self.popular = POPULAR_CONFIGS if popular is None else popular
+
+    def workspace_state(self) -> WorkspaceState:
+        return WorkspaceState(
+            configs_exists=self.paths.config_dir.exists(),
+            info_exists=self.paths.info_file.exists(),
+            symlinks_exists=self.paths.symlinks_file.exists(),
+        )
+
+    def ensure_workspace(self, confirm: Confirmer) -> WorkspaceState:
+        if not self.paths.config_dir.exists():
+            if confirm(
+                f"Would you like to create ./{self.paths.config_dir.name}/ folder for config storage?",
+                True,
+            ):
+                self.paths.config_dir.mkdir(parents=True, exist_ok=True)
+                self.reporter.success(f"Successfully created {self.paths.config_dir}")
+        if not self.paths.info_file.exists():
+            if confirm(
+                f"Would you like to create ./{self.paths.info_file.name} file for info storage?",
+                True,
+            ):
+                self.paths.info_file.touch()
+                self.reporter.success(f"Successfully created {self.paths.info_file}")
+        if not self.paths.symlinks_file.exists():
+            if confirm(
+                f"Would you like to create ./{self.paths.symlinks_file.name} file for symlink info storage?",
+                True,
+            ):
+                self.paths.symlinks_file.touch()
+                self.reporter.success(f"Successfully created {self.paths.symlinks_file}")
+        return self.workspace_state()
+
+    def search(self) -> list[ProgramConfigs]:
+        return search_for_popular_configs(self.popular)
+
+    def copy_configs(self, found: list[ProgramConfigs]) -> OperationResult:
+        result = OperationResult()
+        if not self.paths.config_dir.exists():
+            raise FileNotFoundError(
+                f"Dir ./{self.paths.config_dir.name}/ not found. Program can create it. Reopen program."
+            )
+
+        for group in found:
+            program_dir = self.paths.program_dir(group.name)
+            program_dir.mkdir(parents=True, exist_ok=True)
+            for source_path in group.paths:
+                try:
+                    source = str(source_path)
+                    copy_path = program_dir / os.path.basename(source)
+                    shutil.copy2(source, copy_path)
+                    stored_copy = self.paths.store_path(copy_path)
+                    self.reporter.success(f"Copied '{source}' into '{stored_copy}'")
+                    if os.path.islink(source):
+                        self.reporter.info(
+                            f"That was a symlink. Original file is on {os.readlink(source)}"
+                        )
+                    if self.paths.info_file.exists():
+                        self.storage.append_config_record(
+                            ConfigRecord(group.name, source, stored_copy)
+                        )
+                    else:
+                        self.reporter.warning(
+                            f"{self.paths.info_file.name} does not exist. "
+                            "Program can't log info about copied configs."
+                        )
+                    result.succeeded += 1
+                except Exception as exc:  # noqa: BLE001 - report and continue
+                    self.reporter.error(f"Something went wrong: {exc}")
+                    result.failed += 1
+        self.reporter.info("Done copying configs.")
+        return result
+
+    def deploy_symlinks(self, confirm: Confirmer) -> OperationResult:
+        result = OperationResult()
+        if not self.paths.config_dir.exists() or not self.paths.info_file.exists():
+            raise FileNotFoundError(
+                f"There is no {self.paths.config_dir.name} or {self.paths.info_file.name}. "
+                "Can't turn configs into symlinks"
+            )
+
+        records = self.storage.read_config_records(warn=self.reporter.warning)
+        file_count = self.storage.count_config_files()
+        if len(records) != file_count:
+            self.reporter.warning(
+                f"Mismatch between the number of records (in {self.paths.info_file.name}) "
+                "and saved configs"
+            )
+            self.reporter.warning(
+                f"{len(records)} - records, {file_count} - files."
+            )
+            if not confirm("Continue anyway?", False):
+                result.skipped += len(records)
+                return result
+
+        for record in records:
+            if not confirm(
+                f"Do you agree with turning {record.source_path} to symlink with path on {record.copy_path}?",
+                False,
+            ):
+                result.skipped += 1
+                continue
+            if not confirm(
+                f"{record.source_path} will be deleted. "
+                f"If {record.copy_path} is corrupted you can lose your config. Continue?",
+                False,
+            ):
+                result.skipped += 1
+                continue
+
+            backup_path = "No backup"
+            try:
+                source_path = record.source_path
+                copy_path = self.paths.resolve(record.copy_path)
+                if os.path.exists(source_path):
+                    backup_path = source_path + ".backup"
+                    shutil.copy2(source_path, backup_path)
+                    self.reporter.info(
+                        f"Created backup file for {source_path} on {backup_path}"
+                    )
+                    os.remove(source_path)
+                os.symlink(os.path.abspath(copy_path), source_path)
+                self.reporter.success(
+                    f"Successfully created {source_path}(symlink) -> {record.copy_path}(config)"
+                )
+                if self.paths.symlinks_file.exists():
+                    self.storage.append_symlink_record(
+                        SymlinkRecord(
+                            record.program,
+                            record.copy_path,
+                            record.source_path,
+                            backup_path,
+                        )
+                    )
+                result.succeeded += 1
+            except Exception as exc:  # noqa: BLE001
+                self.reporter.error(f"Something went wrong: {exc}")
+                result.failed += 1
+                if backup_path != "No backup" and os.path.exists(backup_path):
+                    try:
+                        self.reporter.info("Restoring from backup")
+                        shutil.move(backup_path, source_path)
+                        self.reporter.success("Restored")
+                    except Exception as restore_exc:  # noqa: BLE001
+                        self.reporter.error(
+                            f"Restore failed. You can do it manually. "
+                            f"{backup_path} - path for backup ({restore_exc})"
+                        )
+        self.reporter.info("Done.")
+        if self.paths.symlinks_file.exists():
+            self.reporter.info(
+                f"Info about saved symlinks is in {self.paths.symlinks_file.name}"
+            )
+        return result
+
+    def restore_configs(self, confirm: Confirmer) -> OperationResult:
+        result = OperationResult()
+        if not self.paths.config_dir.exists() or not self.paths.info_file.exists():
+            raise FileNotFoundError(
+                f"There is no {self.paths.config_dir.name} or {self.paths.info_file.name}. "
+                "Can't return configs."
+            )
+
+        records = self.storage.read_config_records(warn=self.reporter.warning)
+        for record in records:
+            source_path = record.source_path
+            copy_path = self.paths.resolve(record.copy_path)
+            if os.path.exists(source_path) or os.path.islink(source_path):
+                if not confirm(f"{source_path} exists. Overwrite?", False):
+                    self.reporter.info("Skip")
+                    result.skipped += 1
+                    continue
+            try:
+                if os.path.islink(source_path) or os.path.isfile(source_path):
+                    os.remove(source_path)
+            except Exception as exc:  # noqa: BLE001
+                self.reporter.error(f"Something went wrong: {exc}")
+                self.reporter.info("Skip.")
+                result.failed += 1
+                continue
+
+            self.reporter.info(f"For {record.program}:")
+            self.reporter.info(f"Move '{record.copy_path}' to '{source_path}'")
+            try:
+                shutil.move(str(copy_path), source_path)
+                result.succeeded += 1
+            except Exception as exc:  # noqa: BLE001
+                self.reporter.error(
+                    f"Something went wrong for file {record.copy_path} moving to path {source_path}: {exc}"
+                )
+                result.failed += 1
+
+        if confirm(f"Do you want to clear {self.paths.info_file.name}?", False):
+            self.storage.write_config_records([])
+            self.reporter.success("Cleared.")
+        return result
+
+    def statistics(self) -> Statistics:
+        state = self.workspace_state()
+        info_records = (
+            len(self.storage.read_config_records(warn=self.reporter.warning))
+            if state.info_exists
+            else 0
+        )
+        symlink_records = (
+            len(self.storage.read_symlink_records(warn=self.reporter.warning))
+            if state.symlinks_exists
+            else 0
+        )
+        return Statistics(
+            state=state,
+            config_files=self.storage.count_config_files() if state.configs_exists else 0,
+            info_records=info_records,
+            symlink_records=symlink_records,
+        )
