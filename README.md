@@ -53,19 +53,32 @@ input uses that default; destructive actions default to **no**.
 
 Config files are discovered from `paths_info.py`:
 
-- **bash** — `.bashrc`, `.bash_profile`, `.bash_aliases`
-- **zsh** — `.zshrc`, `.zprofile`, `.zshenv`
-- **git** — `.gitconfig`, `.gitignore_global`
-- **vim** — `.vimrc`, `.gvimrc`
-- **kitty** — `kitty.conf`
-- **vscode** — `settings.json`, `keybindings.json`, `snippets/`, `tasks.json`, `launch.json`
-- **cursor** — `settings.json`, `keybindings.json`, `cli-config.json`, `mcp.json`, `cli.json`
-- **opencode** — `opencode.json`, `tui.json`, `opencode.jsonc`
-- **lmstudio-mcp** — `mcp.json`
+- **Shells and prompts** — bash (`.bashrc`, `.bash_profile`, `.bash_aliases`),
+  zsh (`.zshrc`, `.zprofile`, `.zshenv`), fish (`config.fish`),
+  starship (`starship.toml`)
+- **Editors and IDEs** — vim (`.vimrc`, `.gvimrc`),
+  neovim (`init.lua`, `init.vim`), helix (`config.toml`, `languages.toml`),
+  vscode (`settings.json`, `keybindings.json`, `snippets/`, `tasks.json`,
+  `launch.json`), cursor (`settings.json`, `keybindings.json`,
+  `cli-config.json`, `mcp.json`, `cli.json`),
+  zed (`settings.json`, `keymap.json`),
+  opencode (`opencode.json`, `tui.json`, `opencode.jsonc`)
+- **Terminals and multiplexers** — kitty (`kitty.conf`),
+  alacritty (`alacritty.toml`, `alacritty.yml`),
+  wezterm (`.wezterm.lua`, `wezterm.lua`), ghostty (`config`),
+  tmux (`.tmux.conf`, `tmux.conf`), zellij (`config.kdl`)
+- **CLI tools and utilities** — git (`.gitconfig`, `.gitignore_global`),
+  ssh (`config`), npm (`.npmrc`), pip (`pip.conf`),
+  gh (`config.yml`), lazygit (`config.yml`), btop (`btop.conf`),
+  bat (`config`), mpv (`mpv.conf`, `input.conf`),
+  ranger (`rc.conf`, `rifle.conf`), lmstudio-mcp (`mcp.json`)
 
 To add more programs, edit `paths_info.py`. Discovered paths are deduplicated,
 broken symlinks are skipped with a warning, and directories are copied
 recursively.
+
+> Backups can contain sensitive settings or tokens (for example `.npmrc`,
+> `pip.conf` or `.ssh/config`). Keep `Configs/` and the CSV logs private.
 
 ## How It Works
 
