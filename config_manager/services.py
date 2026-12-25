@@ -403,37 +403,87 @@ class ConfigService:
             )
 
         records = self.storage.read_config_records(warn=self.reporter.warning)
+        remaining: list[ConfigRecord] = []
         for record in records:
             source_path = record.source_path
             copy_path = self.paths.resolve(record.copy_path)
-            if os.path.exists(source_path) or os.path.islink(source_path):
+            if not copy_path.exists():
+                self.reporter.error(
+                    f"Saved config is missing: {record.copy_path} (for {source_path})"
+                )
+                result.failed += 1
+                remaining.append(record)
+                continue
+
+            source_exists = os.path.lexists(source_path)
+            if source_exists:
                 if not confirm(f"{source_path} exists. Overwrite?", False):
-                    self.reporter.info("Skip")
+                    self.reporter.info(f"Skip {source_path}")
                     result.skipped += 1
+                    remaining.append(record)
                     continue
+
+            parent = os.path.dirname(os.path.abspath(source_path))
             try:
-                if os.path.islink(source_path) or os.path.isfile(source_path):
-                    os.remove(source_path)
+                os.makedirs(parent, exist_ok=True)
+            except Exception as exc:  # noqa: BLE001
+                self.reporter.error(
+                    f"Can't create parent directory {parent} for {source_path}: {exc}"
+                )
+                result.failed += 1
+                remaining.append(record)
+                continue
+
+            try:
+                if source_exists:
+                    self._remove_path(source_path)
             except Exception as exc:  # noqa: BLE001
                 self.reporter.error(f"Something went wrong: {exc}")
-                self.reporter.info("Skip.")
+                self.reporter.info(f"Skip {source_path}.")
                 result.failed += 1
+                remaining.append(record)
                 continue
 
             self.reporter.info(f"For {record.program}:")
             self.reporter.info(f"Move '{record.copy_path}' to '{source_path}'")
             try:
                 shutil.move(str(copy_path), source_path)
+                self.reporter.success(f"Restored {source_path}")
                 result.succeeded += 1
             except Exception as exc:  # noqa: BLE001
                 self.reporter.error(
                     f"Something went wrong for file {record.copy_path} moving to path {source_path}: {exc}"
                 )
                 result.failed += 1
+                remaining.append(record)
 
-        if confirm(f"Do you want to clear {self.paths.info_file.name}?", False):
-            self.storage.write_config_records([])
-            self.reporter.success("Cleared.")
+        write_failed = False
+        if result.succeeded:
+            try:
+                self.storage.write_config_records(remaining)
+                self.reporter.info(
+                    f"Removed {result.succeeded} restored record(s) from "
+                    f"{self.paths.info_file.name}."
+                )
+            except Exception as exc:  # noqa: BLE001
+                write_failed = True
+                self.reporter.error(
+                    f"Failed to update {self.paths.info_file.name}: {exc}"
+                )
+
+        if remaining and not write_failed:
+            if confirm(
+                f"Some records were not restored. Do you want to clear "
+                f"{self.paths.info_file.name} anyway?",
+                False,
+            ):
+                try:
+                    self.storage.write_config_records([])
+                    self.reporter.success("Cleared.")
+                except Exception as exc:  # noqa: BLE001
+                    self.reporter.error(
+                        f"Failed to clear {self.paths.info_file.name}: {exc}"
+                    )
         return result
 
     def statistics(self) -> Statistics:
