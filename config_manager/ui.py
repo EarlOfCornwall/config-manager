@@ -1,21 +1,29 @@
-import os
-import time
-
 from .models import ProgramConfigs, Statistics, WorkspaceState
-from .paths import CONFIG_FOLDER, INFO_FILE, SYMLINKS_FILE
 
 
-class PlainUI:
+class PromptMixin:
+    def confirm(self, question: str, default: bool = False) -> bool:
+        from .prompts import parse_yes_no
+
+        suffix = "[Y/n]" if default else "[y/N]"
+        while True:
+            answer = input(f"{question} {suffix} ")
+            parsed = parse_yes_no(answer, default)
+            if parsed is not None:
+                return parsed
+            self.warning("Please answer 'yes' or 'no'.")
+
+
+class PlainUI(PromptMixin):
     def clear(self) -> None:
+        import os
+
         if os.name == "posix":
             os.system("clear")
 
-    def confirm(self, question: str, default: bool = False) -> bool:
-        suffix = "(Y/n)" if default else "(N/y)"
-        answer = input(f"{question} {suffix} ")
-        return answer in "Yy"
-
     def pause(self, seconds: float = 0.0) -> None:
+        import time
+
         if seconds:
             time.sleep(seconds)
 
@@ -35,6 +43,8 @@ class PlainUI:
         print(f"ERROR: {message}")
 
     def show_menu(self, state: WorkspaceState) -> None:
+        from .paths import CONFIG_FOLDER, INFO_FILE, SYMLINKS_FILE
+
         print("Config manager")
         print()
         print(
@@ -50,7 +60,7 @@ class PlainUI:
             f"{'Created' if state.symlinks_exists else 'Not found'})"
         )
         print()
-        print(f"1. Search and Copy configs (Only with info in paths_info.py)")
+        print("1. Search and Copy configs (Only with info in paths_info.py)")
         print("2. Deploy symlinks")
         print("3. Return configs")
         print("4. Check statistics")
@@ -68,6 +78,8 @@ class PlainUI:
             print()
 
     def show_statistics(self, stats: Statistics) -> None:
+        from .paths import CONFIG_FOLDER, INFO_FILE, SYMLINKS_FILE
+
         print("Statistics:")
         if stats.state.configs_exists:
             print(f"You have {stats.config_files} configs in {CONFIG_FOLDER}")
