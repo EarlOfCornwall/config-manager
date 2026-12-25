@@ -106,3 +106,21 @@ def test_failed_copy_is_not_logged(workspace, reporter):
 
     assert result.failed == 1
     assert service.storage.read_config_records() == []
+
+
+def test_copy_symlinked_directory_is_supported(workspace, reporter):
+    work, home = workspace
+    real_dir = home / "real-snippets"
+    real_dir.mkdir()
+    (real_dir / "one.json").write_text("1", encoding="utf-8")
+    link = home / "snippets"
+    os.symlink(str(real_dir), link)
+    paths = DataPaths.from_base(work)
+    service = ConfigService(paths, reporter=reporter)
+    service.ensure_workspace(lambda q, d: True)
+
+    result = service.copy_configs([ProgramConfigs("vscode", [link])])
+
+    assert result.succeeded == 1
+    copied = paths.config_dir / "vscode" / "snippets"
+    assert (copied / "one.json").read_text(encoding="utf-8") == "1"

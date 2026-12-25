@@ -275,6 +275,12 @@ if RICH_AVAILABLE:
 
 
 def create_ui(plain: bool = False):
-    if not plain and RICH_AVAILABLE and sys.stdout.isatty() and "NO_COLOR" not in os.environ:
+    if (
+        not plain
+        and RICH_AVAILABLE
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+    ):
         return RichUI()
     return PlainUI()

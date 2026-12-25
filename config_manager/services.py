@@ -142,7 +142,7 @@ class ConfigService:
 
         digest = hashlib.sha1(_norm_path(source).encode("utf-8")).hexdigest()[:8]
         source_path = os.path.normpath(source)
-        if os.path.isdir(source_path) and not os.path.islink(source_path):
+        if os.path.isdir(source_path):
             name = f"{os.path.basename(source_path)}__{digest}"
         else:
             stem, suffix = os.path.splitext(os.path.basename(source_path))
@@ -150,7 +150,7 @@ class ConfigService:
         candidate = program_dir / name
         counter = 2
         while not self._destination_available(candidate, program, source, records):
-            if os.path.isdir(source_path) and not os.path.islink(source_path):
+            if os.path.isdir(source_path):
                 candidate = program_dir / f"{name}_{counter}"
             else:
                 positioned = f"{stem}__{digest}_{counter}{suffix}"
@@ -174,7 +174,7 @@ class ConfigService:
             parent, f".{os.path.basename(destination)}.tmp-{uuid.uuid4().hex}"
         )
         try:
-            if os.path.isdir(source) and not os.path.islink(source):
+            if os.path.isdir(source):
                 shutil.copytree(source, temp_path, symlinks=False)
             else:
                 shutil.copy2(source, temp_path, follow_symlinks=True)
@@ -242,9 +242,7 @@ class ConfigService:
 
     def _create_backup(self, source_path: str, backup_path: str) -> None:
         try:
-            if os.path.isdir(source_path) and not os.path.islink(source_path):
-                shutil.copytree(source_path, backup_path, symlinks=True)
-            elif os.path.isdir(source_path):
+            if os.path.isdir(source_path):
                 shutil.copytree(source_path, backup_path, symlinks=True)
             else:
                 shutil.copy2(source_path, backup_path, follow_symlinks=True)
