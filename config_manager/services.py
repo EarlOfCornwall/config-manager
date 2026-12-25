@@ -100,6 +100,13 @@ class ConfigService:
     def _same_source(first: str, second: str) -> bool:
         return _norm_path(first) == _norm_path(second)
 
+    @staticmethod
+    def _symlink_target(source_path: str) -> str:
+        target = os.readlink(source_path)
+        if not os.path.isabs(target):
+            target = os.path.join(os.path.dirname(os.path.abspath(source_path)), target)
+        return target
+
     def _destination_available(
         self,
         destination,
@@ -225,6 +232,32 @@ class ConfigService:
         self.reporter.info("Done copying configs.")
         return result
 
+    def _unique_backup_path(self, source_path: str) -> str:
+        candidate = source_path + ".backup"
+        counter = 1
+        while os.path.lexists(candidate):
+            candidate = f"{source_path}.backup.{counter}"
+            counter += 1
+        return candidate
+
+    def _create_backup(self, source_path: str, backup_path: str) -> None:
+        try:
+            if os.path.isdir(source_path) and not os.path.islink(source_path):
+                shutil.copytree(source_path, backup_path, symlinks=True)
+            elif os.path.isdir(source_path):
+                shutil.copytree(source_path, backup_path, symlinks=True)
+            else:
+                shutil.copy2(source_path, backup_path, follow_symlinks=True)
+        except Exception:
+            if os.path.lexists(backup_path):
+                self._remove_path(backup_path)
+            raise
+
+    def _restore_backup(self, backup_path: str, source_path: str) -> None:
+        if os.path.lexists(source_path):
+            self._remove_path(source_path)
+        shutil.move(backup_path, source_path)
+
     def deploy_symlinks(self, confirm: Confirmer) -> OperationResult:
         result = OperationResult()
         if not self.paths.config_dir.exists() or not self.paths.info_file.exists():
@@ -249,14 +282,35 @@ class ConfigService:
                 return result
 
         for record in records:
+            source_path = record.source_path
+            copy_path = self.paths.resolve(record.copy_path)
+            if not copy_path.exists():
+                self.reporter.error(
+                    f"Saved config is missing for {source_path}: {record.copy_path}"
+                )
+                result.failed += 1
+                continue
+            parent = os.path.dirname(os.path.abspath(os.path.expanduser(source_path)))
+            if not os.path.isdir(parent):
+                self.reporter.error(
+                    f"Parent directory does not exist for {source_path}: {parent}"
+                )
+                result.failed += 1
+                continue
+            if os.path.islink(source_path) and self._same_source(
+                self._symlink_target(source_path), str(copy_path)
+            ):
+                self.reporter.info(f"{source_path} is already a symlink to {record.copy_path}")
+                result.skipped += 1
+                continue
             if not confirm(
-                f"Do you agree with turning {record.source_path} to symlink with path on {record.copy_path}?",
+                f"Do you agree with turning {source_path} to symlink with path on {record.copy_path}?",
                 False,
             ):
                 result.skipped += 1
                 continue
             if not confirm(
-                f"{record.source_path} will be deleted. "
+                f"{source_path} will be deleted. "
                 f"If {record.copy_path} is corrupted you can lose your config. Continue?",
                 False,
             ):
@@ -264,43 +318,75 @@ class ConfigService:
                 continue
 
             backup_path = "No backup"
+            backup_created = False
+            source_removed = False
+            link_created = False
             try:
-                source_path = record.source_path
-                copy_path = self.paths.resolve(record.copy_path)
-                if os.path.exists(source_path):
-                    backup_path = source_path + ".backup"
-                    shutil.copy2(source_path, backup_path)
+                if os.path.lexists(source_path):
+                    backup_path = self._unique_backup_path(source_path)
+                    self._create_backup(source_path, backup_path)
+                    backup_created = True
                     self.reporter.info(
                         f"Created backup file for {source_path} on {backup_path}"
                     )
-                    os.remove(source_path)
-                os.symlink(os.path.abspath(copy_path), source_path)
+                    self._remove_path(source_path)
+                    source_removed = True
+                os.symlink(
+                    os.path.abspath(copy_path),
+                    source_path,
+                    target_is_directory=os.path.isdir(copy_path),
+                )
+                link_created = True
+                if not os.path.islink(source_path) or not self._same_source(
+                    self._symlink_target(source_path), str(copy_path)
+                ):
+                    raise OSError("Symlink verification failed")
                 self.reporter.success(
                     f"Successfully created {source_path}(symlink) -> {record.copy_path}(config)"
                 )
                 if self.paths.symlinks_file.exists():
-                    self.storage.append_symlink_record(
-                        SymlinkRecord(
-                            record.program,
-                            record.copy_path,
-                            record.source_path,
-                            backup_path,
+                    try:
+                        self.storage.append_symlink_record(
+                            SymlinkRecord(
+                                record.program,
+                                record.copy_path,
+                                record.source_path,
+                                backup_path,
+                            )
                         )
+                    except Exception as log_exc:  # noqa: BLE001
+                        self.reporter.warning(
+                            f"Symlink created, but failed to write "
+                            f"{self.paths.symlinks_file.name}: {log_exc}"
+                        )
+                else:
+                    self.reporter.warning(
+                        f"{self.paths.symlinks_file.name} does not exist. "
+                        "Program can't log symlink info."
                     )
                 result.succeeded += 1
             except Exception as exc:  # noqa: BLE001
                 self.reporter.error(f"Something went wrong: {exc}")
                 result.failed += 1
-                if backup_path != "No backup" and os.path.exists(backup_path):
+                if link_created and os.path.islink(source_path):
+                    try:
+                        os.unlink(source_path)
+                    except OSError:
+                        pass
+                if backup_created:
                     try:
                         self.reporter.info("Restoring from backup")
-                        shutil.move(backup_path, source_path)
+                        self._restore_backup(backup_path, source_path)
                         self.reporter.success("Restored")
                     except Exception as restore_exc:  # noqa: BLE001
                         self.reporter.error(
                             f"Restore failed. You can do it manually. "
                             f"{backup_path} - path for backup ({restore_exc})"
                         )
+                elif source_removed:
+                    self.reporter.error(
+                        f"Original {source_path} was removed and no backup is available."
+                    )
         self.reporter.info("Done.")
         if self.paths.symlinks_file.exists():
             self.reporter.info(
