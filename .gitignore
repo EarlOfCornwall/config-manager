@@ -1,5 +1,7 @@
 mngr_venv/
 __pycache__/
+.pytest_cache/
+.venv/
 Configs/
 info.csv
 symlink.csv

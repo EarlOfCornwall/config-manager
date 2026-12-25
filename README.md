@@ -1,6 +1,24 @@
 # Python Config Manager
 
-A simple CLI tool for backing up and managing configuration files of bash, zsh, git, vim, kitty.
+A small CLI/TUI tool for backing up dotfiles, deploying them as symlinks to a
+central `Configs/` folder, and restoring them back safely.
+
+## Requirements
+
+- Python 3.10+
+- `rich` (optional, but recommended for the styled interface)
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+For development and tests:
+
+```bash
+pip install -r requirements-dev.txt
+```
 
 ## Quick Start
 
@@ -8,15 +26,32 @@ A simple CLI tool for backing up and managing configuration files of bash, zsh, 
 python main.py
 ```
 
-The script will:
+Useful options:
 
-1. Ask to create `Configs/` folder for backups
-2. Ask to create `info.csv` and `symlink.csv` log files for tracking
-3. Show an script menu
+```bash
+python main.py --data-dir ~/my-config-backups
+python main.py --plain
+```
+
+- `--data-dir` — store `Configs/`, `info.csv` and `symlink.csv` in the given
+  directory. The default is the current working directory, matching the old
+  behavior.
+- `--plain` — disable the Rich interface.
+- The Rich interface is also disabled automatically when `NO_COLOR` is set,
+  stdout is not a terminal, or `rich` is not installed.
+
+On first run the program offers to create:
+
+1. `Configs/` for saved configs
+2. `info.csv` for records of copied configs
+3. `symlink.csv` for records of deployed symlinks
+
+All yes/no prompts show their default explicitly (`[Y/n]` or `[y/N]`). Empty
+input uses that default; destructive actions default to **no**.
 
 ## Supported Programs
 
-Config files are searched for:
+Config files are discovered from `paths_info.py`:
 
 - **bash** — `.bashrc`, `.bash_profile`, `.bash_aliases`
 - **zsh** — `.zshrc`, `.zprofile`, `.zshenv`
@@ -28,21 +63,64 @@ Config files are searched for:
 - **opencode** — `opencode.json`, `tui.json`, `opencode.jsonc`
 - **lmstudio-mcp** — `mcp.json`
 
-To add more programs, edit `paths_info.py`.
+To add more programs, edit `paths_info.py`. Discovered paths are deduplicated,
+broken symlinks are skipped with a warning, and directories are copied
+recursively.
 
 ## How It Works
 
-1. **Backup**: Copies detected config files to `Configs/<program>/`
-2. **Symlink**: Replaces originals with symlinks to backups (with optional backup)
-3. **Restore**: Moves configs back to original locations
+1. **Search and copy** — finds existing config files/directories and copies
+   them atomically to `Configs/<program>/`. If two sources have the same
+   filename, the later one gets a deterministic `__<hash>` suffix instead of
+   overwriting an existing backup. Only successful copies are written to
+   `info.csv`; repeated copies update the existing record.
+2. **Deploy symlinks** — replaces originals with symlinks pointing to the
+   saved copies. Before deletion, the original is copied to
+   `<source>.backup` (or `<source>.backup.1`, `.2`, … if a backup already
+   exists). If creating the symlink fails, the backup is restored
+   automatically. Successful operations are logged to `symlink.csv`.
+3. **Return configs** — moves saved copies back to their original locations,
+   creating missing parent directories when needed. Only successfully restored
+   entries are removed from `info.csv`; skipped or failed entries remain.
+   Clearing unresolved records requires an explicit confirmation.
+4. **Check statistics** — shows counts for `Configs/`, `info.csv` and
+   `symlink.csv`. Malformed CSV rows are skipped with a warning.
+
+Existing legacy data is compatible: `Configs/<program>/<file>`, `info.csv`
+(`program,source_path,copy_path`) and `symlink.csv`
+(`program,config_path,symlink_path,backup_path`) keep the same CSV schema and
+quoting.
 
 ## Project Structure
 
 ```
-co1nfig-manager/
-├── main.py                 # Main script logic
-├── paths_info.py           # Path info for configs
-├── Configs/                # Saved configs
-├── info.csv                # Log-file for saved configs
-└── symlink.csv             # Log-file for saved symlinks
+config-manager/
+├── main.py                      # Entry point
+├── paths_info.py                # Config paths to scan
+├── config_manager/
+│   ├── cli.py                   # Menu loop and CLI arguments
+│   ├── models.py                # Data classes
+│   ├── paths.py                 # Data directory layout
+│   ├── prompts.py               # Yes/no parsing
+│   ├── reporter.py              # Reporter protocol
+│   ├── services.py              # Search, copy, symlink, restore logic
+│   ├── storage.py               # CSV reading/writing and atomic updates
+│   ├── ui.py                    # Plain and Rich interfaces
+│   └── __init__.py
+├── tests/                       # pytest regression suite
+├── requirements.txt             # Runtime dependency (rich)
+├── requirements-dev.txt         # Runtime + pytest
+├── Configs/                     # Saved configs (created at runtime)
+├── info.csv                     # Log of copied configs (created at runtime)
+└── symlink.csv                  # Log of deployed symlinks (created at runtime)
 ```
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+The test suite covers config discovery, directory copying, name collisions,
+confirmations, malformed CSV handling, symlink rollback, backup naming,
+partial restore, CLI flows and Rich rendering.
