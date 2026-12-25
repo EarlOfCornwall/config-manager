@@ -63,6 +63,9 @@ class ScriptedUI(RecordingReporter):
     def show_statistics(self, stats) -> None:
         pass
 
+    def show_result(self, title: str, result) -> None:
+        pass
+
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
