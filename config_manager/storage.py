@@ -53,6 +53,23 @@ class ConfigStorage:
     def append_config_record(self, record: ConfigRecord) -> None:
         self._append_row(self.paths.info_file, record.to_row())
 
+    def upsert_config_record(self, record: ConfigRecord) -> None:
+        records = self.read_config_records()
+        if record in records:
+            return
+        updated = False
+        for index, existing in enumerate(records):
+            if (
+                existing.program == record.program
+                and existing.source_path == record.source_path
+            ):
+                records[index] = record
+                updated = True
+                break
+        if not updated:
+            records.append(record)
+        self.write_config_records(records)
+
     def read_symlink_records(self, warn: Callable[[str], None] | None = None) -> list[SymlinkRecord]:
         rows = self._read_rows(self.paths.symlinks_file, 4, warn=warn)
         return [SymlinkRecord(*row) for row in rows]

@@ -1,5 +1,7 @@
+import hashlib
 import os
 import shutil
+import uuid
 from typing import Callable
 
 from paths_info import POPULAR_CONFIGS
@@ -19,19 +21,31 @@ from .storage import ConfigStorage
 Confirmer = Callable[[str, bool], bool]
 
 
+def _norm_path(value: str | os.PathLike) -> str:
+    return os.path.normpath(os.path.abspath(os.path.expanduser(os.fspath(value))))
+
+
 def search_for_popular_configs(
     popular: dict | None = None,
+    reporter: Reporter | None = None,
 ) -> list[ProgramConfigs]:
     popular = POPULAR_CONFIGS if popular is None else popular
     found: list[ProgramConfigs] = []
     for program, info in popular.items():
         paths: list = []
+        seen: set[str] = set()
         for file in info["files"]:
             for base in info["paths"]:
                 expanded = os.path.expanduser(base)
-                full_path = os.path.join(expanded, file)
+                full_path = os.path.normpath(os.path.join(expanded, file))
+                key = _norm_path(full_path)
+                if key in seen:
+                    continue
+                seen.add(key)
                 if os.path.exists(full_path):
                     paths.append(full_path)
+                elif os.path.lexists(full_path) and reporter is not None:
+                    reporter.warning(f"Skipping broken symlink: {full_path}")
         found.append(ProgramConfigs(program, paths))
     return found
 
@@ -80,7 +94,90 @@ class ConfigService:
         return self.workspace_state()
 
     def search(self) -> list[ProgramConfigs]:
-        return search_for_popular_configs(self.popular)
+        return search_for_popular_configs(self.popular, self.reporter)
+
+    @staticmethod
+    def _same_source(first: str, second: str) -> bool:
+        return _norm_path(first) == _norm_path(second)
+
+    def _destination_available(
+        self,
+        destination,
+        program: str,
+        source,
+        records: list[ConfigRecord],
+    ) -> bool:
+        target_key = _norm_path(destination)
+        matching = [
+            record
+            for record in records
+            if _norm_path(self.paths.resolve(record.copy_path)) == target_key
+        ]
+        if matching:
+            return all(
+                record.program == program
+                and self._same_source(record.source_path, str(source))
+                for record in matching
+            )
+        return not os.path.lexists(destination)
+
+    def _choose_destination(
+        self,
+        program: str,
+        source,
+        records: list[ConfigRecord],
+    ):
+        source = os.fspath(source)
+        program_dir = self.paths.program_dir(program)
+        base = program_dir / os.path.basename(source)
+        if self._destination_available(base, program, source, records):
+            return base
+
+        digest = hashlib.sha1(_norm_path(source).encode("utf-8")).hexdigest()[:8]
+        source_path = os.path.normpath(source)
+        if os.path.isdir(source_path) and not os.path.islink(source_path):
+            name = f"{os.path.basename(source_path)}__{digest}"
+        else:
+            stem, suffix = os.path.splitext(os.path.basename(source_path))
+            name = f"{stem}__{digest}{suffix}"
+        candidate = program_dir / name
+        counter = 2
+        while not self._destination_available(candidate, program, source, records):
+            if os.path.isdir(source_path) and not os.path.islink(source_path):
+                candidate = program_dir / f"{name}_{counter}"
+            else:
+                positioned = f"{stem}__{digest}_{counter}{suffix}"
+                candidate = program_dir / positioned
+            counter += 1
+        return candidate
+
+    @staticmethod
+    def _remove_path(path) -> None:
+        path = os.fspath(path)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            os.unlink(path)
+
+    def _copy_atomic(self, source: str, destination) -> None:
+        destination = os.fspath(destination)
+        parent = os.path.dirname(destination)
+        os.makedirs(parent, exist_ok=True)
+        temp_path = os.path.join(
+            parent, f".{os.path.basename(destination)}.tmp-{uuid.uuid4().hex}"
+        )
+        try:
+            if os.path.isdir(source) and not os.path.islink(source):
+                shutil.copytree(source, temp_path, symlinks=False)
+            else:
+                shutil.copy2(source, temp_path, follow_symlinks=True)
+            if os.path.lexists(destination):
+                self._remove_path(destination)
+            os.replace(temp_path, destination)
+        except Exception:
+            if os.path.lexists(temp_path):
+                self._remove_path(temp_path)
+            raise
 
     def copy_configs(self, found: list[ProgramConfigs]) -> OperationResult:
         result = OperationResult()
@@ -89,29 +186,36 @@ class ConfigService:
                 f"Dir ./{self.paths.config_dir.name}/ not found. Program can create it. Reopen program."
             )
 
+        records = self.storage.read_config_records(warn=self.reporter.warning)
         for group in found:
-            program_dir = self.paths.program_dir(group.name)
-            program_dir.mkdir(parents=True, exist_ok=True)
             for source_path in group.paths:
+                source = os.fspath(source_path)
                 try:
-                    source = str(source_path)
-                    copy_path = program_dir / os.path.basename(source)
-                    shutil.copy2(source, copy_path)
-                    stored_copy = self.paths.store_path(copy_path)
+                    destination = self._choose_destination(group.name, source, records)
+                    self._copy_atomic(source, destination)
+                    stored_copy = self.paths.store_path(destination)
                     self.reporter.success(f"Copied '{source}' into '{stored_copy}'")
                     if os.path.islink(source):
                         self.reporter.info(
                             f"That was a symlink. Original file is on {os.readlink(source)}"
                         )
+                    record = ConfigRecord(group.name, source, stored_copy)
                     if self.paths.info_file.exists():
-                        self.storage.append_config_record(
-                            ConfigRecord(group.name, source, stored_copy)
-                        )
+                        try:
+                            self.storage.upsert_config_record(record)
+                        except Exception as exc:  # noqa: BLE001
+                            self.reporter.error(
+                                f"Copied '{source}', but failed to write {self.paths.info_file.name}: {exc}"
+                            )
+                            result.failed += 1
+                            records.append(record)
+                            continue
                     else:
                         self.reporter.warning(
                             f"{self.paths.info_file.name} does not exist. "
                             "Program can't log info about copied configs."
                         )
+                    records.append(record)
                     result.succeeded += 1
                 except Exception as exc:  # noqa: BLE001 - report and continue
                     self.reporter.error(f"Something went wrong: {exc}")
