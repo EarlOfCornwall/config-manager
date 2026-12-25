@@ -202,7 +202,9 @@ class ConfigService:
                     record = ConfigRecord(group.name, source, stored_copy)
                     if self.paths.info_file.exists():
                         try:
-                            self.storage.upsert_config_record(record)
+                            self.storage.upsert_config_record(
+                                record, warn=self.reporter.warning
+                            )
                         except Exception as exc:  # noqa: BLE001
                             self.reporter.error(
                                 f"Copied '{source}', but failed to write {self.paths.info_file.name}: {exc}"
@@ -232,14 +234,15 @@ class ConfigService:
             )
 
         records = self.storage.read_config_records(warn=self.reporter.warning)
-        file_count = self.storage.count_config_files()
-        if len(records) != file_count:
+        missing_copies = [
+            record
+            for record in records
+            if not self.paths.resolve(record.copy_path).exists()
+        ]
+        if missing_copies:
             self.reporter.warning(
-                f"Mismatch between the number of records (in {self.paths.info_file.name}) "
-                "and saved configs"
-            )
-            self.reporter.warning(
-                f"{len(records)} - records, {file_count} - files."
+                f"{len(missing_copies)} record(s) in {self.paths.info_file.name} "
+                "point to missing saved configs."
             )
             if not confirm("Continue anyway?", False):
                 result.skipped += len(records)

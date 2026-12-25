@@ -1,4 +1,6 @@
 import csv
+import os
+import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -22,7 +24,7 @@ class ConfigStorage:
             for row in reader:
                 if not row:
                     continue
-                if len(row) != width:
+                if len(row) != width or not all(field.strip() for field in row):
                     if warn:
                         warn(f"Skipping malformed row in {file.name}: {row!r}")
                     continue
@@ -34,9 +36,21 @@ class ConfigStorage:
         return rows
 
     def _write_rows(self, file: Path, rows: list[list[str]]) -> None:
-        with open(file, "w", encoding="UTF-8", newline="") as stream:
-            writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
-            writer.writerows(rows)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            dir=file.parent, prefix=f".{file.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="UTF-8", newline="") as stream:
+                writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
+                writer.writerows(rows)
+            os.replace(temp_name, file)
+        except Exception:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
 
     def _append_row(self, file: Path, row: list[str]) -> None:
         with open(file, "a", encoding="UTF-8", newline="") as stream:
@@ -53,8 +67,12 @@ class ConfigStorage:
     def append_config_record(self, record: ConfigRecord) -> None:
         self._append_row(self.paths.info_file, record.to_row())
 
-    def upsert_config_record(self, record: ConfigRecord) -> None:
-        records = self.read_config_records()
+    def upsert_config_record(
+        self,
+        record: ConfigRecord,
+        warn: Callable[[str], None] | None = None,
+    ) -> None:
+        records = self.read_config_records(warn=warn)
         if record in records:
             return
         updated = False
